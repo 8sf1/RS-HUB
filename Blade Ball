@@ -1,0 +1,1037 @@
+
+-- Rs Hub | Blade Ball V14
+-- Auto Parry / Movement / Settings
+-- Profile system removed
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local VirtualInputManager =
+    game:GetService("VirtualInputManager")
+
+local Player = Players.LocalPlayer
+local ENV = getgenv()
+
+-- UNLOAD PREVIOUS VERSION
+
+for _, key in ipairs({
+    "RsBladeBall",
+    "VexBladeBall"
+}) do
+    local old = ENV[key]
+
+    if old and old.Unload then
+        pcall(function()
+            old.Unload()
+        end)
+    end
+end
+
+local Hub = {
+    Active = true,
+
+    -- AUTO PARRY
+    AutoParry = false,
+    ParryDistance = 30,
+    ParryDirection = "Straight",
+    LastAttempt = 0,
+    BallStates = {},
+    CameraRestore = nil,
+
+    -- MOVEMENT
+    Speed = false,
+    SpeedValue = 25,
+
+    JumpHeightEnabled = false,
+    JumpHeightValue = 12,
+
+    InfiniteJump = false,
+
+    Fly = false,
+    FlySpeed = 60,
+    FlyState = nil,
+
+    Noclip = false,
+    Collisions = {},
+    OriginalMovement = {},
+
+    Connections = {}
+}
+
+ENV.RsBladeBall = Hub
+
+-- GUI
+
+local Rayfield = loadstring(
+    game:HttpGet("https://sirius.menu/rayfield")
+)()
+
+local Window = Rayfield:CreateWindow({
+    Name = "Rs Hub | Blade Ball",
+    LoadingTitle = "Rs Hub",
+    LoadingSubtitle = "Blade Ball",
+    Theme = "Default",
+    ToggleUIKeybind = "K",
+
+    ConfigurationSaving = {
+        Enabled = false
+    },
+
+    KeySystem = false
+})
+
+local ParryTab = Window:CreateTab(
+    "Auto Parry",
+    4483362458
+)
+
+local MovementTab = Window:CreateTab(
+    "Movement",
+    4483362458
+)
+
+local SettingsTab = Window:CreateTab(
+    "Settings",
+    4483362458
+)
+
+local function notify(message)
+    if not Hub.Active then return end
+
+    Rayfield:Notify({
+        Title = "Rs Hub | Blade Ball",
+        Content = message,
+        Duration = 3,
+        Image = 4483362458
+    })
+end
+
+local function bind(signal, callback)
+    local connection = signal:Connect(callback)
+    table.insert(Hub.Connections, connection)
+    return connection
+end
+
+local function getCharacter()
+    return Player.Character
+end
+
+local function getHumanoid()
+    local char = getCharacter()
+
+    return char and
+        char:FindFirstChildOfClass("Humanoid")
+end
+
+local function getRoot()
+    local char = getCharacter()
+
+    return char and
+        char:FindFirstChild("HumanoidRootPart")
+end
+
+-- =========================
+-- AUTO PARRY
+-- =========================
+
+local function getBall()
+    local folder = workspace:FindFirstChild("Balls")
+    local root = getRoot()
+
+    if not folder or not root then
+        return nil
+    end
+
+    local nearest
+    local shortest = math.huge
+
+    for _, ball in ipairs(folder:GetChildren()) do
+        if ball:IsA("BasePart")
+            and ball:GetAttribute("realBall") == true then
+
+            local distance = (
+                root.Position - ball.Position
+            ).Magnitude
+
+            if distance < shortest then
+                shortest = distance
+                nearest = ball
+            end
+        end
+    end
+
+    return nearest
+end
+
+local function isTargeted(ball)
+    local target = ball:GetAttribute("target")
+
+    if typeof(target) == "string" then
+        return target == Player.Name
+            or target == tostring(Player.UserId)
+    elseif typeof(target) == "number" then
+        return target == Player.UserId
+    elseif typeof(target) == "Instance" then
+        return target == Player
+            or target == Player.Character
+    end
+
+    return false
+end
+
+local function getVelocity(ball)
+    local zoomies = ball:FindFirstChild("zoomies")
+
+    if zoomies and zoomies:IsA("LinearVelocity") then
+        if zoomies.VectorVelocity.Magnitude > 1 then
+            return zoomies.VectorVelocity
+        end
+    end
+
+    return ball.AssemblyLinearVelocity
+end
+
+local function getBallState(ball)
+    local state = Hub.BallStates[ball]
+
+    if not state then
+        state = {
+            Target = nil,
+            Armed = true,
+            LastDistance = nil,
+            TriggerDistance = 0,
+            RetreatSeen = false
+        }
+
+        Hub.BallStates[ball] = state
+    end
+
+    return state
+end
+
+local function getClosingSpeed(ball, root, state, dt)
+    local offset = root.Position - ball.Position
+    local distance = offset.Magnitude
+
+    if distance < 0.01 then
+        return 0
+    end
+
+    local velocity =
+        getVelocity(ball) - root.AssemblyLinearVelocity
+
+    local closing = velocity:Dot(offset.Unit)
+
+    if state.LastDistance and dt > 0 then
+        local observed =
+            (state.LastDistance - distance) / dt
+
+        if math.abs(closing) < 1 then
+            closing = observed
+        end
+    end
+
+    state.LastDistance = distance
+
+    return closing
+end
+
+local function getTriggerDistance(speed)
+    local ping = 0.06
+
+    local success, result = pcall(function()
+        return Player:GetNetworkPing()
+    end)
+
+    if success and type(result) == "number" then
+        ping = math.clamp(result, 0, 0.3)
+    end
+
+    local reaction = math.clamp(
+        0.05 + ping * 0.5,
+        0.05,
+        0.18
+    )
+
+    local predicted =
+        math.max(0, speed) * reaction + 12
+
+    return math.max(
+        Hub.ParryDistance,
+        math.min(160, predicted)
+    )
+end
+
+-- BALL DIRECTION
+
+local directions = {
+    "Up",
+    "Straight",
+    "Left",
+    "Right"
+}
+
+local function resolveDirection()
+    if Hub.ParryDirection == "Random" then
+        return directions[math.random(1, #directions)]
+    end
+
+    return Hub.ParryDirection
+end
+
+local function getAimVector(camera, direction)
+    local cf = camera.CFrame
+    local forward = cf.LookVector
+
+    local horizontal = Vector3.new(
+        forward.X,
+        0,
+        forward.Z
+    )
+
+    if horizontal.Magnitude < 0.01 then
+        local root = getRoot()
+
+        horizontal = root
+            and Vector3.new(
+                root.CFrame.LookVector.X,
+                0,
+                root.CFrame.LookVector.Z
+            )
+            or Vector3.new(0, 0, -1)
+    end
+
+    horizontal = horizontal.Unit
+
+    local right = Vector3.new(
+        -horizontal.Z,
+        0,
+        horizontal.X
+    )
+
+    if direction == "Up" then
+        return (
+            horizontal * 0.2
+            + Vector3.new(0, 1, 0)
+        ).Unit
+    elseif direction == "Left" then
+        return (
+            horizontal * 0.15 - right
+        ).Unit
+    elseif direction == "Right" then
+        return (
+            horizontal * 0.15 + right
+        ).Unit
+    end
+
+    return forward
+end
+
+-- INSTANT CAMERA SNAP
+
+local function restoreCamera()
+    local saved = Hub.CameraRestore
+
+    if not saved then return end
+
+    local camera = workspace.CurrentCamera
+
+    if camera == saved.Camera then
+        camera.CFrame =
+            CFrame.new(camera.CFrame.Position)
+            * saved.Rotation
+    end
+
+    Hub.CameraRestore = nil
+end
+
+local function snapCamera(direction)
+    if direction == "Straight" then
+        return
+    end
+
+    local camera = workspace.CurrentCamera
+
+    if not camera then return end
+
+    restoreCamera()
+
+    Hub.CameraRestore = {
+        Camera = camera,
+        Rotation = camera.CFrame.Rotation
+    }
+
+    local aim = getAimVector(camera, direction)
+
+    camera.CFrame = CFrame.lookAt(
+        camera.CFrame.Position,
+        camera.CFrame.Position + aim
+    )
+end
+
+local renderName = "RsHubV14Camera"
+
+RunService:BindToRenderStep(
+    renderName,
+    Enum.RenderPriority.Camera.Value + 1,
+    function()
+        if Hub.Active and Hub.CameraRestore then
+            restoreCamera()
+        end
+    end
+)
+
+-- PARRY INPUT
+
+local function pressParry()
+    return pcall(function()
+        VirtualInputManager:SendKeyEvent(
+            true,
+            Enum.KeyCode.F,
+            false,
+            game
+        )
+
+        VirtualInputManager:SendKeyEvent(
+            false,
+            Enum.KeyCode.F,
+            false,
+            game
+        )
+    end)
+end
+
+-- FAST AUTO PARRY
+
+local function updateAutoParry(dt)
+    if not Hub.Active or not Hub.AutoParry then
+        return
+    end
+
+    local root = getRoot()
+    local ball = getBall()
+
+    if not root or not ball then return end
+
+    local state = getBallState(ball)
+    local target = ball:GetAttribute("target")
+
+    if state.Target ~= target then
+        state.Target = target
+        state.Armed = true
+        state.LastDistance = nil
+        state.RetreatSeen = false
+    end
+
+    if not isTargeted(ball) then
+        state.Armed = true
+        state.LastDistance = nil
+        return
+    end
+
+    local distance =
+        (ball.Position - root.Position).Magnitude
+
+    local closing = getClosingSpeed(
+        ball,
+        root,
+        state,
+        dt
+    )
+
+    local trigger = getTriggerDistance(closing)
+
+    if not state.Armed then
+        if closing < -15 then
+            state.RetreatSeen = true
+        end
+
+        if distance > math.max(
+            Hub.ParryDistance + 15,
+            state.TriggerDistance + 15
+        ) then
+            state.Armed = true
+            state.RetreatSeen = false
+        elseif state.RetreatSeen and closing > 20 then
+            state.Armed = true
+            state.RetreatSeen = false
+        end
+    end
+
+    if not state.Armed then return end
+    if distance > trigger then return end
+
+    if closing <= 0
+        and distance > Hub.ParryDistance then
+        return
+    end
+
+    local now = os.clock()
+
+    if now - Hub.LastAttempt < 0.06 then
+        return
+    end
+
+    local direction = resolveDirection()
+
+    snapCamera(direction)
+
+    if pressParry() then
+        Hub.LastAttempt = now
+        state.Armed = false
+        state.TriggerDistance = trigger
+    else
+        restoreCamera()
+    end
+end
+
+bind(RunService.PreSimulation, updateAutoParry)
+
+-- LIGHTWEIGHT BALL CLEANUP
+
+local cleanupTime = 0
+
+bind(RunService.Heartbeat, function(dt)
+    cleanupTime += dt
+
+    if cleanupTime < 3 then
+        return
+    end
+
+    cleanupTime = 0
+
+    for ball in pairs(Hub.BallStates) do
+        if not ball.Parent then
+            Hub.BallStates[ball] = nil
+        end
+    end
+end)
+
+-- AUTO PARRY UI
+
+ParryTab:CreateSection("Auto Parry")
+
+ParryTab:CreateToggle({
+    Name = "Enable Auto Parry",
+    CurrentValue = false,
+    Flag = "RsV14AutoParry",
+
+    Callback = function(value)
+        Hub.AutoParry = value
+        table.clear(Hub.BallStates)
+
+        if not value then
+            restoreCamera()
+        end
+    end
+})
+
+ParryTab:CreateSlider({
+    Name = "Parry Distance",
+    Range = {5, 100},
+    Increment = 1,
+    CurrentValue = 30,
+    Suffix = " studs",
+    Flag = "RsV14Distance",
+
+    Callback = function(value)
+        Hub.ParryDistance = value
+    end
+})
+
+ParryTab:CreateSection("Ball Direction")
+
+ParryTab:CreateDropdown({
+    Name = "Parry Direction",
+
+    Options = {
+        "Up",
+        "Straight",
+        "Left",
+        "Right",
+        "Random"
+    },
+
+    CurrentOption = {"Straight"},
+    MultipleOptions = false,
+    Flag = "RsV14Direction",
+
+    Callback = function(value)
+        local selected =
+            typeof(value) == "table"
+            and value[1] or value
+
+        if selected then
+            Hub.ParryDirection = selected
+        end
+    end
+})
+
+-- =========================
+-- MOVEMENT
+-- =========================
+
+local function rememberMovement(h)
+    if not h or Hub.OriginalMovement[h] then
+        return
+    end
+
+    Hub.OriginalMovement[h] = {
+        WalkSpeed = h.WalkSpeed,
+        JumpHeight = h.JumpHeight,
+        JumpPower = h.JumpPower,
+        UseJumpPower = h.UseJumpPower,
+        AutoRotate = h.AutoRotate,
+        PlatformStand = h.PlatformStand
+    }
+end
+
+local function updateMovement()
+    local h = getHumanoid()
+
+    if not h then return end
+
+    rememberMovement(h)
+
+    local old = Hub.OriginalMovement[h]
+
+    h.WalkSpeed = Hub.Speed
+        and Hub.SpeedValue
+        or old.WalkSpeed
+
+    if Hub.JumpHeightEnabled then
+        h.UseJumpPower = false
+        h.JumpHeight = Hub.JumpHeightValue
+    else
+        h.UseJumpPower = old.UseJumpPower
+        h.JumpHeight = old.JumpHeight
+        h.JumpPower = old.JumpPower
+    end
+end
+
+-- SPEED
+
+MovementTab:CreateSection("Speed")
+
+MovementTab:CreateToggle({
+    Name = "Enable Speed",
+    CurrentValue = false,
+    Flag = "RsV14Speed",
+
+    Callback = function(value)
+        Hub.Speed = value
+        updateMovement()
+    end
+})
+
+MovementTab:CreateSlider({
+    Name = "Walk Speed",
+    Range = {16, 150},
+    Increment = 1,
+    CurrentValue = 25,
+    Suffix = " studs/s",
+    Flag = "RsV14WalkSpeed",
+
+    Callback = function(value)
+        Hub.SpeedValue = value
+
+        if Hub.Speed then
+            updateMovement()
+        end
+    end
+})
+
+-- JUMP
+
+MovementTab:CreateSection("Jump")
+
+MovementTab:CreateToggle({
+    Name = "Enable Jump Height",
+    CurrentValue = false,
+    Flag = "RsV14JumpHeight",
+
+    Callback = function(value)
+        Hub.JumpHeightEnabled = value
+        updateMovement()
+    end
+})
+
+MovementTab:CreateSlider({
+    Name = "Jump Height",
+    Range = {7, 100},
+    Increment = 1,
+    CurrentValue = 12,
+    Suffix = " studs",
+    Flag = "RsV14JumpAmount",
+
+    Callback = function(value)
+        Hub.JumpHeightValue = value
+
+        if Hub.JumpHeightEnabled then
+            updateMovement()
+        end
+    end
+})
+
+MovementTab:CreateToggle({
+    Name = "Infinite Jump",
+    CurrentValue = false,
+    Flag = "RsV14InfiniteJump",
+
+    Callback = function(value)
+        Hub.InfiniteJump = value
+    end
+})
+
+bind(UIS.JumpRequest, function()
+    if not Hub.Active or not Hub.InfiniteJump then
+        return
+    end
+
+    local h = getHumanoid()
+
+    if h and h.Health > 0 then
+        h:ChangeState(
+            Enum.HumanoidStateType.Jumping
+        )
+    end
+end)
+
+-- NOCLIP
+
+local function restoreCollisions()
+    for part, oldValue in pairs(Hub.Collisions) do
+        if part.Parent then
+            part.CanCollide = oldValue
+        end
+    end
+
+    table.clear(Hub.Collisions)
+end
+
+MovementTab:CreateSection("Noclip")
+
+MovementTab:CreateToggle({
+    Name = "Enable Noclip",
+    CurrentValue = false,
+    Flag = "RsV14Noclip",
+
+    Callback = function(value)
+        Hub.Noclip = value
+
+        if not value then
+            restoreCollisions()
+        end
+    end
+})
+
+bind(RunService.PreSimulation, function()
+    if not Hub.Active or not Hub.Noclip then
+        return
+    end
+
+    local character = getCharacter()
+
+    if not character then return end
+
+    for _, part in ipairs(
+        character:GetDescendants()
+    ) do
+        if part:IsA("BasePart") then
+            if Hub.Collisions[part] == nil then
+                Hub.Collisions[part] = part.CanCollide
+            end
+
+            part.CanCollide = false
+        end
+    end
+end)
+
+-- FLY
+
+local function stopFly()
+    local state = Hub.FlyState
+
+    if not state then return end
+
+    if state.Velocity then
+        state.Velocity:Destroy()
+    end
+
+    if state.Humanoid
+        and state.Humanoid.Parent then
+
+        local old =
+            Hub.OriginalMovement[state.Humanoid]
+
+        if old then
+            state.Humanoid.PlatformStand =
+                old.PlatformStand
+
+            state.Humanoid.AutoRotate =
+                old.AutoRotate
+        else
+            state.Humanoid.PlatformStand = false
+            state.Humanoid.AutoRotate = true
+        end
+    end
+
+    Hub.FlyState = nil
+end
+
+local function startFly()
+    stopFly()
+
+    local h = getHumanoid()
+    local root = getRoot()
+
+    if not h or not root or h.Health <= 0 then
+        return false
+    end
+
+    rememberMovement(h)
+
+    local velocity = Instance.new("BodyVelocity")
+
+    velocity.Name = "RsHubFlyVelocity"
+
+    velocity.MaxForce = Vector3.new(
+        1e9,
+        1e9,
+        1e9
+    )
+
+    velocity.P = 40000
+    velocity.Velocity = Vector3.zero
+    velocity.Parent = root
+
+    h.Sit = false
+    h.PlatformStand = true
+    h.AutoRotate = false
+
+    Hub.FlyState = {
+        Humanoid = h,
+        Root = root,
+        Velocity = velocity
+    }
+
+    return true
+end
+
+MovementTab:CreateSection("Fly")
+
+MovementTab:CreateToggle({
+    Name = "Enable Fly",
+    CurrentValue = false,
+    Flag = "RsV14Fly",
+
+    Callback = function(value)
+        Hub.Fly = value
+
+        if value then
+            if not startFly() then
+                Hub.Fly = false
+                notify("Character unavailable for Fly")
+            end
+        else
+            stopFly()
+        end
+    end
+})
+
+MovementTab:CreateSlider({
+    Name = "Fly Speed",
+    Range = {20, 200},
+    Increment = 5,
+    CurrentValue = 60,
+    Suffix = " studs/s",
+    Flag = "RsV14FlySpeed",
+
+    Callback = function(value)
+        Hub.FlySpeed = value
+    end
+})
+
+MovementTab:CreateParagraph({
+    Title = "Fly Controls",
+    Content =
+        "WASD - Move\n" ..
+        "Space - Fly Up\n" ..
+        "Left Ctrl - Fly Down"
+})
+
+bind(RunService.Heartbeat, function()
+    if not Hub.Active or not Hub.Fly then
+        return
+    end
+
+    local state = Hub.FlyState
+
+    if not state or not state.Root.Parent then
+        return
+    end
+
+    local camera = workspace.CurrentCamera
+
+    if not camera then return end
+
+    local cf = camera.CFrame
+    local move = Vector3.zero
+
+    if UIS:IsKeyDown(Enum.KeyCode.W) then
+        move += cf.LookVector
+    end
+
+    if UIS:IsKeyDown(Enum.KeyCode.S) then
+        move -= cf.LookVector
+    end
+
+    if UIS:IsKeyDown(Enum.KeyCode.A) then
+        move -= cf.RightVector
+    end
+
+    if UIS:IsKeyDown(Enum.KeyCode.D) then
+        move += cf.RightVector
+    end
+
+    if UIS:IsKeyDown(Enum.KeyCode.Space) then
+        move += Vector3.yAxis
+    end
+
+    if UIS:IsKeyDown(Enum.KeyCode.LeftControl) then
+        move -= Vector3.yAxis
+    end
+
+    if move.Magnitude > 0 then
+        move = move.Unit * Hub.FlySpeed
+    end
+
+    state.Velocity.Velocity = move
+end)
+
+-- MOVEMENT REAPPLICATION
+
+local movementTime = 0
+
+bind(RunService.Heartbeat, function(dt)
+    if not Hub.Speed and not Hub.JumpHeightEnabled then
+        return
+    end
+
+    movementTime += dt
+
+    if movementTime < 0.2 then
+        return
+    end
+
+    movementTime = 0
+    updateMovement()
+end)
+
+-- RESPAWN SUPPORT
+
+local function onCharacterAdded(character)
+    restoreCollisions()
+    stopFly()
+
+    task.spawn(function()
+        local h = character:WaitForChild(
+            "Humanoid",
+            10
+        )
+
+        if not h or not Hub.Active then
+            return
+        end
+
+        rememberMovement(h)
+
+        if Hub.Speed or Hub.JumpHeightEnabled then
+            updateMovement()
+        end
+
+        if Hub.Fly and h.Health > 0 then
+            startFly()
+        end
+
+        bind(h.Died, function()
+            if Hub.Active then
+                stopFly()
+            end
+        end)
+    end)
+end
+
+bind(Player.CharacterAdded, onCharacterAdded)
+
+if Player.Character then
+    onCharacterAdded(Player.Character)
+end
+
+-- =========================
+-- SETTINGS / UNLOAD
+-- =========================
+
+function Hub.Unload()
+    if not Hub.Active then
+        return
+    end
+
+    Hub.AutoParry = false
+
+    Hub.Speed = false
+    Hub.JumpHeightEnabled = false
+    Hub.InfiniteJump = false
+    Hub.Fly = false
+    Hub.Noclip = false
+
+    restoreCamera()
+    stopFly()
+    restoreCollisions()
+
+    -- Restore movement values
+
+    for h, old in pairs(Hub.OriginalMovement) do
+        if h.Parent then
+            h.WalkSpeed = old.WalkSpeed
+            h.JumpHeight = old.JumpHeight
+            h.JumpPower = old.JumpPower
+            h.UseJumpPower = old.UseJumpPower
+            h.AutoRotate = old.AutoRotate
+            h.PlatformStand = old.PlatformStand
+        end
+    end
+
+    Hub.Active = false
+
+    RunService:UnbindFromRenderStep(
+        renderName
+    )
+
+    for _, connection in ipairs(Hub.Connections) do
+        connection:Disconnect()
+    end
+
+    table.clear(Hub.Connections)
+    table.clear(Hub.BallStates)
+
+    if ENV.RsBladeBall == Hub then
+        ENV.RsBladeBall = nil
+    end
+
+    pcall(function()
+        Rayfield:Destroy()
+    end)
+end
+
+SettingsTab:CreateSection("Script Controls")
+
+SettingsTab:CreateButton({
+    Name = "UNLOAD SCRIPT",
+
+    Callback = function()
+        Hub.Unload()
+    end
+})
+
+notify("Rs Hub | Blade Ball V14 Loaded")
