@@ -1,0 +1,2155 @@
+
+-- Rs Hub | Lumber Tycoon 2 V1
+
+local Players = game:GetService("Players")
+local Run = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local RS = game:GetService("ReplicatedStorage")
+local Lighting = game:GetService("Lighting")
+
+local LP = Players.LocalPlayer
+local Mouse = LP:GetMouse()
+local ENV = getgenv()
+
+if ENV.RsLT2 and ENV.RsLT2.Unload then
+    pcall(ENV.RsLT2.Unload)
+end
+
+local H = {
+    Active = true,
+    Busy = false,
+    TaskId = 0,
+    TaskStatus = "Idle",
+
+    TreeType = "Oak",
+    Amount = 1,
+    Destination = "Me",
+    AutoFarm = false,
+    RareAlerts = false,
+
+    ESP = {},
+    Trees = {},
+    TreeMarks = {},
+    Selection = {},
+    SelectedMarks = {},
+
+    SelectItems = false,
+    StackSpacing = 6,
+    StackDirection = "Up",
+
+    TargetPlayer = LP.Name,
+    Location = "Wood R Us",
+    Waypoint = nil,
+
+    Speed = false,
+    SpeedValue = 25,
+    Sprint = false,
+    SprintValue = 40,
+    Jump = false,
+    JumpValue = 65,
+    InfiniteJump = false,
+    Fly = false,
+    FlySpeed = 60,
+    FlyObject = nil,
+    Noclip = false,
+    ClickTP = false,
+
+    VehicleSpeed = false,
+    VehicleValue = 100,
+
+    Fullbright = false,
+    NoFog = false,
+    NoShadows = false,
+    TimeMode = "Normal",
+    Brightness = 3,
+    Optimization = false,
+
+    Started = os.clock(),
+    Harvested = 0,
+    Delivered = 0,
+
+    Connections = {},
+    Saved = {}
+}
+
+ENV.RsLT2 = H
+
+local Rayfield = loadstring(
+    game:HttpGet("https://sirius.menu/rayfield")
+)()
+
+local Window = Rayfield:CreateWindow({
+    Name = "Rs Hub | Lumber Tycoon 2",
+    LoadingTitle = "Rs Hub",
+    LoadingSubtitle = "Lumber Tycoon 2",
+    Theme = "Default",
+    ToggleUIKeybind = "K",
+    ConfigurationSaving = {
+        Enabled = false
+    },
+    KeySystem = false
+})
+
+local Home = Window:CreateTab("Home", 4483362458)
+local Wood = Window:CreateTab("Wood", 4483362458)
+local ESP = Window:CreateTab("Tree ESP", 4483362458)
+local Sell = Window:CreateTab("Sell", 4483362458)
+local Items = Window:CreateTab("Items", 4483362458)
+local Shop = Window:CreateTab("Shop", 4483362458)
+local Build = Window:CreateTab("Build", 4483362458)
+local TP = Window:CreateTab("Teleports", 4483362458)
+local Move = Window:CreateTab("Movement", 4483362458)
+local Vehicle = Window:CreateTab("Vehicle", 4483362458)
+local World = Window:CreateTab("World", 4483362458)
+local Settings = Window:CreateTab("Settings", 4483362458)
+
+local function notify(message)
+    if not H.Active then return end
+
+    Rayfield:Notify({
+        Title = "Rs Hub | Lumber Tycoon 2",
+        Content = tostring(message),
+        Duration = 4,
+        Image = 4483362458
+    })
+end
+
+local function bind(signal, callback)
+    local c = signal:Connect(callback)
+    table.insert(H.Connections, c)
+    return c
+end
+
+local function root(player)
+    local char = (player or LP).Character
+    return char and char:FindFirstChild(
+        "HumanoidRootPart"
+    )
+end
+
+local function humanoid()
+    return LP.Character and
+        LP.Character:FindFirstChildOfClass("Humanoid")
+end
+
+local function change(group, object, property, value)
+    if not object then return end
+
+    pcall(function()
+        H.Saved[group] = H.Saved[group] or {}
+        local bucket = H.Saved[group]
+
+        bucket[object] = bucket[object] or {}
+        local saved = bucket[object]
+
+        if saved[property] == nil then
+            saved[property] = object[property]
+        end
+
+        if object[property] ~= value then
+            object[property] = value
+        end
+    end)
+end
+
+local function restore(group)
+    local bucket = H.Saved[group]
+    if not bucket then return end
+
+    for object, props in pairs(bucket) do
+        for property, value in pairs(props) do
+            pcall(function()
+                object[property] = value
+            end)
+        end
+    end
+
+    H.Saved[group] = nil
+end
+
+local function toggle(tab, name, key, callback)
+    return tab:CreateToggle({
+        Name = name,
+        CurrentValue = false,
+        Flag = "RsLT2_" .. key,
+
+        Callback = function(value)
+            H[key] = value
+            if callback then callback(value) end
+        end
+    })
+end
+
+local function slider(
+    tab, name, key, min, max, step, suffix, callback
+)
+    return tab:CreateSlider({
+        Name = name,
+        Range = {min, max},
+        Increment = step,
+        CurrentValue = H[key],
+        Suffix = suffix or "",
+        Flag = "RsLT2_" .. key,
+
+        Callback = function(value)
+            H[key] = value
+            if callback then callback(value) end
+        end
+    })
+end
+
+local function dropdown(tab, name, key, options)
+    return tab:CreateDropdown({
+        Name = name,
+        Options = options,
+        CurrentOption = {H[key]},
+        MultipleOptions = false,
+        Flag = "RsLT2_" .. key,
+
+        Callback = function(value)
+            H[key] = type(value) == "table"
+                and value[1] or value
+        end
+    })
+end
+
+local function button(tab, name, callback)
+    return tab:CreateButton({
+        Name = name,
+        Callback = callback
+    })
+end
+
+local function teleport(cf)
+    local r = root()
+
+    if not r then return false end
+
+    r.AssemblyLinearVelocity = Vector3.zero
+    r.AssemblyAngularVelocity = Vector3.zero
+    r.CFrame = cf
+
+    return true
+end
+
+local function owner(model)
+    local v = model:FindFirstChild("Owner")
+
+    if v and v:IsA("ObjectValue") then
+        return v.Value, true
+    end
+
+    return nil, false
+end
+
+local function owned(model)
+    local player, known = owner(model)
+    return known and player == LP
+end
+
+local function partOf(model)
+    if not model then return nil end
+
+    return model:FindFirstChild("WoodSection")
+        or model.PrimaryPart
+        or model:FindFirstChildWhichIsA(
+            "BasePart", true
+        )
+end
+
+-- =========================
+-- LOCATIONS
+-- =========================
+
+local Locations = {
+    ["Spawn"] = CFrame.new(155, 8, 74),
+    ["Wood R Us"] = CFrame.new(265, 8, 57),
+    ["Land Store"] = CFrame.new(258, 8, -99),
+    ["Wood Dropoff"] = CFrame.new(315, 4, 89.8),
+    ["Link's Logic"] = CFrame.new(4607, 12, -798),
+    ["Cave"] = CFrame.new(3581, -174, 430),
+    ["Volcano"] = CFrame.new(-1585, 628, 1140),
+    ["Swamp"] = CFrame.new(-1209, 141, -801),
+    ["Palm Island"] = CFrame.new(2549, 8, -42),
+    ["Fancy Furnishings"] = CFrame.new(491, 16, -1720),
+    ["Boxed Cars"] = CFrame.new(509, 8, -1463),
+    ["Fine Arts Shop"] = CFrame.new(5207, -153, 719),
+    ["Bob's Shack"] = CFrame.new(260, 13, -2542),
+    ["Dock"] = CFrame.new(1114, 7, -197),
+    ["Bridge"] = CFrame.new(113, 18, -977),
+    ["The Den"] = CFrame.new(323, 52, 1930),
+    ["Ski Lodge"] = CFrame.new(1244, 69, 2306),
+    ["Frost Wood Area"] = CFrame.new(1448, 416, 3185)
+}
+
+local function getBase(player)
+    local properties = workspace:FindFirstChild(
+        "Properties"
+    )
+
+    if not properties then return nil end
+
+    for _, plot in ipairs(properties:GetChildren()) do
+        local plotOwner = plot:FindFirstChild("Owner")
+        local origin = plot:FindFirstChild("OriginSquare")
+
+        if plotOwner and plotOwner.Value == player
+            and origin and origin:IsA("BasePart") then
+
+            return origin.CFrame + Vector3.new(0, 6, 0)
+        end
+    end
+end
+
+local function getDestination()
+    if H.Destination == "My Base" then
+        return getBase(LP)
+    elseif H.Destination == "Sell Spot" then
+        return Locations["Wood Dropoff"]
+    elseif H.Destination == "Saved Point" then
+        return H.Waypoint
+    end
+
+    local r = root()
+
+    return r and (
+        r.CFrame * CFrame.new(0, 2, -12)
+    )
+end
+
+-- =========================
+-- HOME STATISTICS
+-- =========================
+
+local function money()
+    local leaderstats = LP:FindFirstChild("leaderstats")
+
+    local value = leaderstats
+        and leaderstats:FindFirstChild("Money")
+
+    value = value or LP:FindFirstChild("Money")
+
+    if value and value:IsA("ValueBase") then
+        return tonumber(value.Value)
+    end
+
+    return nil
+end
+
+local startMoney = money()
+
+local HomeStats = Home:CreateParagraph({
+    Title = "Session Statistics",
+    Content = "Loading..."
+})
+
+local function updateHome()
+    local cash = money()
+
+    if startMoney == nil and cash ~= nil then
+        startMoney = cash
+    end
+
+    local earnings = cash and startMoney
+        and cash - startMoney
+
+    local hours = math.max(
+        (os.clock() - H.Started) / 3600,
+        1 / 3600
+    )
+
+    local rate = earnings and earnings / hours
+
+    local function format(value)
+        return value ~= nil
+            and string.format("$%.0f", value)
+            or "Unavailable"
+    end
+
+    pcall(function()
+        HomeStats:Set({
+            Title = "Session Statistics",
+            Content =
+                "Money: " .. format(cash) ..
+                "\nNet earnings: " .. format(earnings) ..
+                "\nNet $ per hour: " .. format(rate) ..
+                "\nHarvests detected: " .. H.Harvested ..
+                "\nDelivery attempts: " .. H.Delivered ..
+                "\nTask: " .. H.TaskStatus
+        })
+    end)
+end
+
+-- =========================
+-- TREE TYPES
+-- =========================
+
+local aliases = {
+    Generic = "Oak",
+    GenericSpecial = "Elm",
+    Oak = "Oak",
+    Elm = "Elm",
+    Cherry = "Cherry",
+    Birch = "Birch",
+    Volcano = "Volcano",
+    Walnut = "Walnut",
+    Koa = "Koa",
+    Fir = "Fir",
+    Pine = "Pine",
+    GoldSwampy = "Gold",
+    GreenSwampy = "Zombie",
+    Frost = "Frost",
+    CaveCrawler = "Cavecrawler",
+    Palm = "Palm",
+    LoneCave = "Phantom",
+    SnowGlow = "Snowglow",
+    Spooky = "Spooky",
+    SpookyNeon = "Sinister",
+    BlueSpruce = "Blue Spruce"
+}
+
+local TreeNames = {
+    "Oak", "Elm", "Cherry", "Birch",
+    "Volcano", "Walnut", "Koa",
+    "Fir", "Pine", "Gold", "Zombie",
+    "Frost", "Cavecrawler", "Palm",
+    "Phantom", "Snowglow",
+    "Spooky", "Sinister", "Blue Spruce"
+}
+
+local RareTypes = {
+    Spooky = true,
+    Sinister = true,
+    Phantom = true
+}
+
+local Colors = {
+    Oak = Color3.fromRGB(190, 135, 80),
+    Elm = Color3.fromRGB(230, 170, 100),
+    Cherry = Color3.fromRGB(220, 65, 100),
+    Birch = Color3.fromRGB(235, 235, 235),
+    Volcano = Color3.fromRGB(255, 55, 40),
+    Walnut = Color3.fromRGB(130, 80, 40),
+    Gold = Color3.fromRGB(255, 200, 0),
+    Zombie = Color3.fromRGB(60, 255, 80),
+    Frost = Color3.fromRGB(100, 220, 255),
+    Cavecrawler = Color3.fromRGB(40, 90, 255),
+    Phantom = Color3.fromRGB(240, 240, 255),
+    Snowglow = Color3.fromRGB(255, 255, 70),
+    Spooky = Color3.fromRGB(200, 100, 255),
+    Sinister = Color3.fromRGB(255, 80, 180)
+}
+
+local function treeType(model)
+    local class = model:FindFirstChild("TreeClass")
+
+    if not class or not class:IsA("StringValue") then
+        return nil
+    end
+
+    return aliases[class.Value] or class.Value
+end
+
+local function standing(model)
+    if not model or not model.Parent then
+        return false
+    end
+
+    local current = model.Parent
+
+    while current and current ~= workspace do
+        if current.Name == "LogModels" then
+            return false
+        end
+
+        if current.Name == "TreeRegion" then
+            return model:FindFirstChild("CutEvent") ~= nil
+        end
+
+        current = current.Parent
+    end
+
+    return false
+end
+
+-- =========================
+-- TREE ESP
+-- =========================
+
+local function removeMark(model)
+    local mark = H.TreeMarks[model]
+
+    if mark then
+        mark:Destroy()
+        H.TreeMarks[model] = nil
+    end
+end
+
+local function markTree(model, name)
+    if not H.ESP[name] then
+        removeMark(model)
+        return
+    end
+
+    if H.TreeMarks[model] then return end
+
+    local highlight = Instance.new("Highlight")
+
+    highlight.Name = "RsTreeESP"
+    highlight.Adornee = model
+    highlight.FillTransparency = 0.65
+    highlight.OutlineTransparency = 0
+    highlight.DepthMode =
+        Enum.HighlightDepthMode.AlwaysOnTop
+
+    local color = Colors[name]
+        or Color3.fromRGB(80, 255, 130)
+
+    highlight.FillColor = color
+    highlight.OutlineColor = color
+    highlight.Parent = model
+
+    H.TreeMarks[model] = highlight
+end
+
+local TreeDropdown
+local TreeTPDropdown
+
+local function addTreeToggle(name)
+    if H.ESP[name] ~= nil then return end
+
+    H.ESP[name] = false
+
+    ESP:CreateToggle({
+        Name = name .. " ESP",
+        CurrentValue = false,
+        Flag = "RsLT2_ESP_" .. name,
+
+        Callback = function(value)
+            H.ESP[name] = value
+
+            for model, species in pairs(H.Trees) do
+                if species == name then
+                    markTree(model, species)
+                end
+            end
+        end
+    })
+end
+
+ESP:CreateSection("Individual Tree Types")
+
+for _, name in ipairs(TreeNames) do
+    addTreeToggle(name)
+end
+
+local function registerTree(model, newSpawn)
+    if not H.Active or not model:IsA("Model") then
+        return
+    end
+
+    if H.Trees[model] or not standing(model) then
+        return
+    end
+
+    local name = treeType(model)
+    if not name then return end
+
+    H.Trees[model] = name
+
+    if H.ESP[name] == nil then
+        table.insert(TreeNames, name)
+        addTreeToggle(name)
+
+        pcall(function()
+            if TreeDropdown then
+                TreeDropdown:Refresh(TreeNames)
+            end
+
+            if TreeTPDropdown then
+                TreeTPDropdown:Refresh(TreeNames)
+            end
+        end)
+    end
+
+    markTree(model, name)
+
+    if newSpawn and H.RareAlerts and RareTypes[name] then
+        notify("Rare tree detected: " .. name)
+    end
+end
+
+local function scanTrees()
+    for _, object in ipairs(workspace:GetDescendants()) do
+        if not H.Active then return end
+
+        if object:IsA("StringValue")
+            and object.Name == "TreeClass"
+            and object.Parent:IsA("Model") then
+
+            registerTree(object.Parent, false)
+        end
+    end
+end
+
+bind(workspace.DescendantAdded, function(object)
+    if not H.Active then return end
+
+    if object.Name == "TreeClass"
+        or object.Name == "CutEvent" then
+
+        local model = object.Parent
+
+        task.defer(function()
+            if H.Active and model and model.Parent then
+                registerTree(model, true)
+            end
+        end)
+    end
+end)
+
+local function closestTree(species, excluded)
+    local r = root()
+    if not r then return nil end
+
+    local best
+    local distance = math.huge
+
+    for model, name in pairs(H.Trees) do
+        if name == species
+            and standing(model)
+            and not (excluded and excluded[model]) then
+
+            local player, known = owner(model)
+            local part = partOf(model)
+
+            if part and known
+                and (player == nil or player == LP) then
+
+                local d = (
+                    part.Position - r.Position
+                ).Magnitude
+
+                if d < distance then
+                    best = model
+                    distance = d
+                end
+            end
+        end
+    end
+
+    return best
+end
+
+-- =========================
+-- TREE VIEWER
+-- =========================
+
+local PreviewGui
+local PreviewIndex = 1
+local PreviewTrees = {}
+
+local function closePreview()
+    if PreviewGui then
+        PreviewGui:Destroy()
+        PreviewGui = nil
+    end
+end
+
+local function openPreview()
+    closePreview()
+
+    PreviewTrees = {}
+
+    for model, name in pairs(H.Trees) do
+        if standing(model) then
+            table.insert(PreviewTrees, model)
+        end
+    end
+
+    if #PreviewTrees == 0 then
+        notify("No standing trees detected")
+        return
+    end
+
+    PreviewIndex = 1
+
+    PreviewGui = Instance.new("ScreenGui")
+    PreviewGui.Name = "RsTreeViewer"
+    PreviewGui.ResetOnSpawn = false
+    PreviewGui.DisplayOrder = 150
+    PreviewGui.Parent = LP:WaitForChild("PlayerGui")
+
+    local frame = Instance.new("Frame")
+    frame.Size = UDim2.fromOffset(340, 350)
+    frame.Position = UDim2.fromScale(0.5, 0.5)
+    frame.AnchorPoint = Vector2.new(0.5, 0.5)
+    frame.BackgroundColor3 = Color3.fromRGB(24, 24, 28)
+    frame.Parent = PreviewGui
+
+    local round = Instance.new("UICorner")
+    round.CornerRadius = UDim.new(0, 10)
+    round.Parent = frame
+
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, 0, 0, 40)
+    title.BackgroundTransparency = 1
+    title.TextColor3 = Color3.new(1, 1, 1)
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 15
+    title.Parent = frame
+
+    local viewport = Instance.new("ViewportFrame")
+    viewport.Size = UDim2.new(1, -20, 1, -100)
+    viewport.Position = UDim2.fromOffset(10, 40)
+    viewport.BackgroundColor3 = Color3.fromRGB(35, 39, 44)
+    viewport.Parent = frame
+
+    local function render()
+        viewport:ClearAllChildren()
+
+        local model = PreviewTrees[PreviewIndex]
+
+        if not model or not model.Parent then
+            title.Text = "Tree no longer available"
+            return
+        end
+
+        title.Text = string.format(
+            "%s | %d / %d",
+            treeType(model) or model.Name,
+            PreviewIndex,
+            #PreviewTrees
+        )
+
+        local ok, clone = pcall(function()
+            return model:Clone()
+        end)
+
+        if not ok or not clone then
+            title.Text = "Tree cannot be cloned locally"
+            return
+        end
+
+        for _, object in ipairs(clone:GetDescendants()) do
+            if object:IsA("LuaSourceContainer")
+                or object:IsA("Highlight") then
+
+                object:Destroy()
+
+            elseif object:IsA("BasePart") then
+                object.Anchored = true
+                object.CanCollide = false
+            end
+        end
+
+        local world = Instance.new("WorldModel")
+        world.Parent = viewport
+
+        clone.Parent = world
+
+        local cf, size = clone:GetBoundingBox()
+        local distance = math.max(
+            size.X, size.Y, size.Z, 5
+        ) * 1.5
+
+        local camera = Instance.new("Camera")
+        camera.FieldOfView = 50
+
+        camera.CFrame = CFrame.lookAt(
+            cf.Position + Vector3.new(
+                distance, distance * 0.6, distance
+            ),
+            cf.Position
+        )
+
+        camera.Parent = viewport
+        viewport.CurrentCamera = camera
+    end
+
+    local function viewerButton(text, x, callback)
+        local b = Instance.new("TextButton")
+        b.Size = UDim2.fromOffset(100, 36)
+        b.Position = UDim2.new(0, x, 1, -45)
+        b.BackgroundColor3 = Color3.fromRGB(55, 65, 65)
+        b.TextColor3 = Color3.new(1, 1, 1)
+        b.Text = text
+        b.Font = Enum.Font.Gotham
+        b.Parent = frame
+        b.Activated:Connect(callback)
+    end
+
+    viewerButton("Previous", 10, function()
+        PreviewIndex = (
+            PreviewIndex - 2
+        ) % #PreviewTrees + 1
+
+        render()
+    end)
+
+    viewerButton("Next", 120, function()
+        PreviewIndex = (
+            PreviewIndex
+        ) % #PreviewTrees + 1
+
+        render()
+    end)
+
+    viewerButton("Close", 230, closePreview)
+
+    render()
+end
+
+-- =========================
+-- OWNED WOOD / ITEM MOVEMENT
+-- =========================
+
+local function interactionRemote(name)
+    local interaction = RS:FindFirstChild("Interaction")
+    local remote = interaction
+        and interaction:FindFirstChild(name)
+
+    if remote and remote:IsA("RemoteEvent") then
+        return remote
+    end
+end
+
+local function moveOwned(model, cf)
+    if not H.Active
+        or not model.Parent
+        or not owned(model) then
+
+        return false
+    end
+
+    local part = partOf(model)
+    if not part then return false end
+
+    local drag = interactionRemote("ClientIsDragging")
+    local request = interactionRemote(
+        "ClientRequestOwnership"
+    )
+
+    if not drag then return false end
+
+    local ok = pcall(function()
+        if request then
+            request:FireServer(part)
+        end
+
+        task.wait(0.12)
+
+        if not H.Active or not owned(model) then
+            error("Movement cancelled")
+        end
+
+        drag:FireServer(part)
+        model:PivotTo(cf)
+        drag:FireServer(part)
+    end)
+
+    if ok then
+        H.Delivered += 1
+    end
+
+    return ok
+end
+
+local function ownedWood()
+    local result = {}
+    local folder = workspace:FindFirstChild("LogModels")
+
+    if not folder then return result end
+
+    for _, model in ipairs(folder:GetChildren()) do
+        if model:IsA("Model") and owned(model) then
+            table.insert(result, model)
+        end
+    end
+
+    return result
+end
+
+local function stopTask()
+    H.TaskId += 1
+    H.AutoFarm = false
+    H.TaskStatus = "Stopped"
+end
+
+local function runTask(name, callback)
+    if H.Busy then
+        notify("Stop or finish the current task first")
+        return
+    end
+
+    H.TaskId += 1
+    local id = H.TaskId
+
+    H.Busy = true
+    H.TaskStatus = name
+
+    task.spawn(function()
+        local ok, err = pcall(callback, id)
+
+        H.Busy = false
+
+        if not H.Active then return end
+
+        if id ~= H.TaskId then
+            H.TaskStatus = "Stopped"
+        elseif ok then
+            H.TaskStatus = "Finished"
+        else
+            H.TaskStatus = "Task error"
+            notify(tostring(err))
+        end
+    end)
+end
+
+local function running(id)
+    return H.Active and H.TaskId == id
+end
+
+local function deliverModels(models, destination, id)
+    if not destination then
+        notify("Destination unavailable")
+        return
+    end
+
+    for index, model in ipairs(models) do
+        if not running(id) then return end
+
+        H.TaskStatus = string.format(
+            "Delivering %d/%d", index, #models
+        )
+
+        local offset = Vector3.new(
+            ((index - 1) % 4) * 4,
+            2,
+            math.floor((index - 1) / 4) * 4
+        )
+
+        moveOwned(model, destination + offset)
+        task.wait(0.25)
+    end
+end
+
+-- =========================
+-- AUTO CHOP
+-- =========================
+
+local function getAxe()
+    local char = LP.Character
+    if not char then return nil end
+
+    local tool = char:FindFirstChildOfClass("Tool")
+
+    if tool and tool:FindFirstChild("ToolName") then
+        return tool
+    end
+end
+
+local function getAxeStats(tool, class)
+    local folder = RS:FindFirstChild("AxeClasses")
+    local toolName = tool:FindFirstChild("ToolName")
+
+    if not folder or not toolName then return nil end
+
+    local module = folder:FindFirstChild(
+        "AxeClass_" .. tostring(toolName.Value)
+    )
+
+    if not module or not module:IsA("ModuleScript") then
+        return nil
+    end
+
+    local success, data = pcall(function()
+        return require(module).new()
+    end)
+
+    if not success or type(data) ~= "table" then
+        return nil
+    end
+
+    local special = data.SpecialTrees
+        and data.SpecialTrees[class]
+
+    local damage = special and special.Damage
+        or data.Damage
+
+    local cooldown = special and special.SwingCooldown
+        or data.SwingCooldown
+
+    if type(damage) ~= "number"
+        or type(cooldown) ~= "number"
+        or damage <= 0 or cooldown <= 0 then
+
+        return nil
+    end
+
+    return damage, math.max(0.1, cooldown)
+end
+
+local function chopTree(model, id)
+    local tool = getAxe()
+
+    if not tool then
+        return nil, "Equip an axe first"
+    end
+
+    local class = model:FindFirstChild("TreeClass")
+    local cut = model:FindFirstChild("CutEvent")
+    local part = partOf(model)
+
+    local proxy = interactionRemote("RemoteProxy")
+
+    if not class or not cut or not part or not proxy then
+        return nil, "Cutting interface unavailable"
+    end
+
+    local damage, cooldown = getAxeStats(
+        tool, class.Value
+    )
+
+    if not damage then
+        return nil, "Axe configuration unavailable"
+    end
+
+    local before = {}
+
+    for _, log in ipairs(ownedWood()) do
+        before[log] = true
+    end
+
+    teleport(
+        CFrame.new(
+            part.Position + Vector3.new(5, 3, 0),
+            part.Position
+        )
+    )
+
+    task.wait(0.4)
+
+    local deadline = os.clock() + 60
+
+    while running(id) and os.clock() < deadline do
+        for _, log in ipairs(ownedWood()) do
+            if not before[log]
+                and treeType(log) == treeType(model) then
+
+                H.Harvested += 1
+                return log
+            end
+        end
+
+        if not standing(model) then
+            break
+        end
+
+        local player, known = owner(model)
+
+        if not known or (
+            player ~= nil and player ~= LP
+        ) then
+            return nil, "Tree belongs to another player"
+        end
+
+        if getAxe() ~= tool then
+            return nil, "Axe unequipped"
+        end
+
+        if not part.Parent then break end
+
+        local sectionId = part:FindFirstChild("ID")
+
+        proxy:FireServer(cut, {
+            tool = tool,
+            height = 0.3,
+            faceVector = Vector3.new(1, 0, 0),
+            sectionId = sectionId
+                and sectionId.Value or 1,
+
+            hitPoints = damage,
+            cooldown = cooldown,
+            cuttingClass = "Axe"
+        })
+
+        task.wait(cooldown)
+    end
+
+    return nil, "No owned log confirmed"
+end
+
+local function harvest(amount, farm, id)
+    local visited = {}
+    local completed = 0
+
+    -- Capture destination before teleporting to trees.
+    local destination = farm
+        and Locations["Wood Dropoff"]
+        or getDestination()
+
+    if not destination then
+        notify("Set a valid delivery destination")
+        return
+    end
+
+    while running(id) do
+        if not farm and completed >= amount then
+            return
+        end
+
+        if farm and not H.AutoFarm then
+            return
+        end
+
+        local tree = closestTree(H.TreeType, visited)
+
+        if not tree then
+            if farm then
+                H.TaskStatus = "Waiting for trees"
+                table.clear(visited)
+                task.wait(3)
+                continue
+            end
+
+            notify("No more matching trees available")
+            return
+        end
+
+        visited[tree] = true
+
+        H.TaskStatus =
+            "Chopping " .. H.TreeType ..
+            " | Harvested: " .. completed
+
+        local log, err = chopTree(tree, id)
+
+        if not running(id) then return end
+
+        if log then
+            completed += 1
+
+            if farm then
+                teleport(
+                    Locations["Wood Dropoff"] +
+                    Vector3.new(0, 4, 8)
+                )
+            end
+
+            moveOwned(
+                log,
+                destination + Vector3.new(0, 3, 0)
+            )
+
+            task.wait(0.6)
+        else
+            notify(err or "Chop failed")
+            return
+        end
+    end
+end
+
+-- =========================
+-- WOOD GUI
+-- =========================
+
+Wood:CreateSection("Get Tree")
+
+TreeDropdown = dropdown(
+    Wood, "Tree Type", "TreeType", TreeNames
+)
+
+slider(
+    Wood, "Tree Amount", "Amount",
+    1, 25, 1, " trees"
+)
+
+dropdown(
+    Wood, "Deliver Wood To", "Destination",
+    {"Me", "My Base", "Saved Point", "Sell Spot"}
+)
+
+button(Wood, "Get Selected Trees", function()
+    runTask("Get Trees", function(id)
+        harvest(H.Amount, false, id)
+    end)
+end)
+
+Wood:CreateSection("Auto Farm")
+
+local FarmToggle
+
+FarmToggle = toggle(
+    Wood, "Enable Auto Farm", "AutoFarm",
+    function(value)
+        if value then
+            if H.Busy then
+                H.AutoFarm = false
+
+                task.defer(function()
+                    if H.Active and FarmToggle then
+                        FarmToggle:Set(false)
+                    end
+                end)
+
+                return
+            end
+
+            runTask("Auto Farm", function(id)
+                harvest(math.huge, true, id)
+                H.AutoFarm = false
+
+                if H.Active and FarmToggle then
+                    pcall(function()
+                        FarmToggle:Set(false)
+                    end)
+                end
+            end)
+        else
+            stopTask()
+        end
+    end
+)
+
+button(Wood, "Stop Farming", function()
+    stopTask()
+
+    if FarmToggle then
+        FarmToggle:Set(false)
+    end
+end)
+
+Wood:CreateSection("Rare Trees")
+
+toggle(
+    Wood, "Rare Tree Notifications", "RareAlerts",
+    function(value)
+        if value then
+            for _, name in pairs(H.Trees) do
+                if RareTypes[name] then
+                    notify("Rare tree present: " .. name)
+                end
+            end
+        end
+    end
+)
+
+button(Wood, "Refresh Tree Detection", scanTrees)
+button(Wood, "Open 3D Tree Viewer", openPreview)
+
+-- =========================
+-- SELL GUI
+-- =========================
+
+Sell:CreateSection("Sell Owned Wood")
+
+button(Sell, "Sell All Owned Logs & Planks", function()
+    local models = ownedWood()
+
+    if #models == 0 then
+        notify("No owned wood detected")
+        return
+    end
+
+    runTask("Delivering wood to sale", function(id)
+        teleport(
+            Locations["Wood Dropoff"] +
+            Vector3.new(0, 4, 8)
+        )
+
+        deliverModels(
+            models,
+            Locations["Wood Dropoff"],
+            id
+        )
+
+        notify("Delivery attempted. Check your money.")
+    end)
+end)
+
+button(Sell, "Bring All Owned Wood To Me", function()
+    local r = root()
+    if not r then return end
+
+    local destination =
+        r.CFrame * CFrame.new(0, 2, -12)
+
+    runTask("Bringing wood", function(id)
+        deliverModels(ownedWood(), destination, id)
+    end)
+end)
+
+button(Sell, "Count Owned Logs & Planks", function()
+    notify("Owned wood models: " .. #ownedWood())
+end)
+
+button(Sell, "Teleport To Sell Spot", function()
+    teleport(Locations["Wood Dropoff"])
+end)
+
+-- =========================
+-- ITEMS
+-- =========================
+
+local function clearSelection()
+    for _, mark in pairs(H.SelectedMarks) do
+        mark:Destroy()
+    end
+
+    table.clear(H.SelectedMarks)
+    table.clear(H.Selection)
+end
+
+local function selectItem(model)
+    if not model or not owned(model) then return end
+    if H.Selection[model] then return end
+
+    H.Selection[model] = true
+
+    local mark = Instance.new("Highlight")
+
+    mark.Name = "RsSelectedItem"
+    mark.Adornee = model
+    mark.FillColor = Color3.fromRGB(80, 210, 255)
+    mark.OutlineColor = Color3.fromRGB(80, 210, 255)
+    mark.FillTransparency = 0.6
+    mark.Parent = model
+
+    H.SelectedMarks[model] = mark
+end
+
+local function selectedItems()
+    local models = {}
+
+    for model in pairs(H.Selection) do
+        if model.Parent and owned(model) then
+            table.insert(models, model)
+        end
+    end
+
+    return models
+end
+
+local function getOwnedModel(part)
+    local current = part
+
+    while current and current ~= workspace do
+        if current:IsA("Model") and owned(current) then
+            return current
+        end
+
+        current = current.Parent
+    end
+end
+
+bind(UIS.InputBegan, function(input, processed)
+    if processed or not H.Active then return end
+
+    if input.UserInputType ~=
+        Enum.UserInputType.MouseButton1 then
+
+        return
+    end
+
+    if H.SelectItems
+        and UIS:IsKeyDown(Enum.KeyCode.LeftAlt) then
+
+        local model = getOwnedModel(Mouse.Target)
+
+        if model then
+            selectItem(model)
+        end
+    end
+
+    if H.ClickTP
+        and UIS:IsKeyDown(Enum.KeyCode.LeftControl)
+        and Mouse.Target then
+
+        teleport(
+            CFrame.new(
+                Mouse.Hit.Position +
+                Vector3.new(0, 4, 0)
+            )
+        )
+    end
+end)
+
+Items:CreateSection("Item Selection")
+
+toggle(
+    Items,
+    "Enable Click Selection (Alt + Click)",
+    "SelectItems"
+)
+
+button(Items, "Select All My Items", function()
+    local folder = workspace:FindFirstChild("PlayerModels")
+
+    if not folder then
+        notify("PlayerModels folder unavailable")
+        return
+    end
+
+    for _, model in ipairs(folder:GetChildren()) do
+        if model:IsA("Model") and owned(model) then
+            selectItem(model)
+        end
+    end
+
+    notify("Selected: " .. #selectedItems())
+end)
+
+button(Items, "Clear Selection", clearSelection)
+
+Items:CreateSection("Item Delivery")
+
+for _, destinationName in ipairs({
+    "Me", "My Base", "Sell Spot", "Saved Point"
+}) do
+
+    local choice = destinationName
+
+    button(Items, "Send Selected To " .. choice, function()
+        local previous = H.Destination
+        H.Destination = choice
+
+        local destination = getDestination()
+        H.Destination = previous
+
+        local models = selectedItems()
+
+        runTask("Moving selected items", function(id)
+            deliverModels(models, destination, id)
+        end)
+    end)
+end
+
+Items:CreateSection("Item Stacker")
+
+slider(
+    Items, "Stack Spacing", "StackSpacing",
+    1, 25, 1, " studs"
+)
+
+dropdown(
+    Items, "Stack Direction", "StackDirection",
+    {"Up", "Forward", "Right"}
+)
+
+button(Items, "Stack Selected Items", function()
+    local r = root()
+    if not r then return end
+
+    local destination =
+        r.CFrame * CFrame.new(0, 3, -15)
+
+    local direction = Vector3.yAxis
+
+    if H.StackDirection == "Forward" then
+        direction = destination.LookVector
+    elseif H.StackDirection == "Right" then
+        direction = destination.RightVector
+    end
+
+    local models = selectedItems()
+
+    runTask("Stacking items", function(id)
+        for index, model in ipairs(models) do
+            if not running(id) then return end
+
+            moveOwned(
+                model,
+                destination + direction *
+                    (index - 1) * H.StackSpacing
+            )
+
+            task.wait(0.3)
+        end
+    end)
+end)
+
+-- =========================
+-- SHOP
+-- =========================
+
+Shop:CreateSection("Store Teleports")
+
+for _, name in ipairs({
+    "Wood R Us",
+    "Land Store",
+    "Link's Logic",
+    "Fancy Furnishings",
+    "Boxed Cars",
+    "Fine Arts Shop",
+    "Bob's Shack"
+}) do
+
+    local store = name
+
+    button(Shop, store, function()
+        teleport(Locations[store])
+    end)
+end
+
+-- =========================
+-- BUILD / LAND
+-- =========================
+
+Build:CreateSection("Land")
+
+button(Build, "Teleport To My Base", function()
+    local base = getBase(LP)
+
+    if base then
+        teleport(base)
+    else
+        notify("You do not have a detected base")
+    end
+end)
+
+button(Build, "Find Available Land", function()
+    local folder = workspace:FindFirstChild("Properties")
+
+    if not folder then
+        notify("Land folder unavailable")
+        return
+    end
+
+    for _, plot in ipairs(folder:GetChildren()) do
+        local plotOwner = plot:FindFirstChild("Owner")
+        local origin = plot:FindFirstChild("OriginSquare")
+
+        if plotOwner and plotOwner.Value == nil
+            and origin and origin:IsA("BasePart") then
+
+            teleport(
+                origin.CFrame +
+                Vector3.new(0, 6, 0)
+            )
+
+            notify("Unclaimed land located")
+            return
+        end
+    end
+
+    notify("No unclaimed land detected")
+end)
+
+-- =========================
+-- TELEPORTS
+-- =========================
+
+TP:CreateSection("Tree Teleports")
+
+H.TPTree = "Oak"
+
+TreeTPDropdown = dropdown(
+    TP, "Select Tree", "TPTree", TreeNames
+)
+
+button(TP, "Teleport To Selected Tree", function()
+    local tree = closestTree(H.TPTree)
+    local part = partOf(tree)
+
+    if part then
+        teleport(
+            CFrame.new(
+                part.Position + Vector3.new(5, 3, 0),
+                part.Position
+            )
+        )
+    else
+        notify("Matching tree not found")
+    end
+end)
+
+local locationNames = {}
+
+for name in pairs(Locations) do
+    table.insert(locationNames, name)
+end
+
+table.sort(locationNames)
+
+TP:CreateSection("Locations")
+
+dropdown(
+    TP, "Select Location", "Location", locationNames
+)
+
+button(TP, "Teleport To Location", function()
+    local cf = Locations[H.Location]
+    if cf then teleport(cf) end
+end)
+
+local function playerNames()
+    local names = {}
+
+    for _, player in ipairs(Players:GetPlayers()) do
+        table.insert(names, player.Name)
+    end
+
+    table.sort(names)
+    return names
+end
+
+TP:CreateSection("Player Teleports")
+
+local PlayerDropdown = dropdown(
+    TP, "Select Player", "TargetPlayer", playerNames()
+)
+
+local function refreshPlayers()
+    task.defer(function()
+        if H.Active then
+            PlayerDropdown:Refresh(playerNames())
+        end
+    end)
+end
+
+bind(Players.PlayerAdded, refreshPlayers)
+bind(Players.PlayerRemoving, refreshPlayers)
+
+button(TP, "Teleport To Player", function()
+    local player = Players:FindFirstChild(H.TargetPlayer)
+    local r = player and root(player)
+
+    if r then
+        teleport(r.CFrame * CFrame.new(0, 2, 5))
+    else
+        notify("Player unavailable")
+    end
+end)
+
+button(TP, "Teleport To Player Base", function()
+    local player = Players:FindFirstChild(H.TargetPlayer)
+    local base = player and getBase(player)
+
+    if base then
+        teleport(base)
+    else
+        notify("Player base not detected")
+    end
+end)
+
+TP:CreateSection("Custom Waypoint")
+
+button(TP, "Save Current Position", function()
+    local r = root()
+
+    if r then
+        H.Waypoint = r.CFrame
+        notify("Waypoint saved for this session")
+    end
+end)
+
+button(TP, "Teleport To Saved Position", function()
+    if H.Waypoint then
+        teleport(H.Waypoint)
+    else
+        notify("Save a position first")
+    end
+end)
+
+-- =========================
+-- MOVEMENT
+-- =========================
+
+local function updateMovement()
+    local h = humanoid()
+
+    if not h then return end
+
+    if H.Sprint
+        and UIS:IsKeyDown(Enum.KeyCode.LeftShift) then
+
+        change("Speed", h, "WalkSpeed", H.SprintValue)
+
+    elseif H.Speed then
+        change("Speed", h, "WalkSpeed", H.SpeedValue)
+
+    else
+        restore("Speed")
+    end
+
+    if H.Jump then
+        change("Jump", h, "UseJumpPower", true)
+        change("Jump", h, "JumpPower", H.JumpValue)
+    else
+        restore("Jump")
+    end
+end
+
+Move:CreateSection("Speed")
+
+toggle(
+    Move, "Enable Walk Speed", "Speed", updateMovement
+)
+
+slider(
+    Move, "Walk Speed", "SpeedValue",
+    16, 150, 1, " studs/s", updateMovement
+)
+
+toggle(Move, "Enable Sprint", "Sprint", updateMovement)
+
+slider(
+    Move, "Sprint Speed (Shift)", "SprintValue",
+    16, 150, 1, " studs/s"
+)
+
+Move:CreateSection("Jump")
+
+toggle(Move, "Enable Jump Power", "Jump", updateMovement)
+
+slider(
+    Move, "Jump Power", "JumpValue",
+    50, 200, 5, "", updateMovement
+)
+
+toggle(Move, "Infinite Jump", "InfiniteJump")
+
+bind(UIS.JumpRequest, function()
+    if H.Active and H.InfiniteJump then
+        local h = humanoid()
+
+        if h and h.Health > 0 then
+            h:ChangeState(
+                Enum.HumanoidStateType.Jumping
+            )
+        end
+    end
+end)
+
+-- NOCLIP
+
+Move:CreateSection("Noclip")
+
+toggle(Move, "Enable Noclip", "Noclip", function(value)
+    if not value then restore("Collision") end
+end)
+
+bind(Run.PreSimulation, function()
+    if not H.Active or not H.Noclip then return end
+
+    if LP.Character then
+        for _, part in ipairs(
+            LP.Character:GetDescendants()
+        ) do
+            if part:IsA("BasePart") then
+                change(
+                    "Collision", part,
+                    "CanCollide", false
+                )
+            end
+        end
+    end
+end)
+
+-- FLY
+
+local function stopFly()
+    if H.FlyObject then
+        H.FlyObject.Velocity:Destroy()
+        H.FlyObject = nil
+    end
+
+    restore("Fly")
+end
+
+local function startFly()
+    stopFly()
+
+    local r = root()
+    local h = humanoid()
+
+    if not r or not h then return end
+
+    local velocity = Instance.new("BodyVelocity")
+    velocity.Name = "RsFly"
+    velocity.MaxForce = Vector3.new(1e9, 1e9, 1e9)
+    velocity.P = 25000
+    velocity.Velocity = Vector3.zero
+    velocity.Parent = r
+
+    change("Fly", h, "PlatformStand", true)
+    change("Fly", h, "AutoRotate", false)
+
+    H.FlyObject = {
+        Root = r,
+        Velocity = velocity
+    }
+end
+
+Move:CreateSection("Fly")
+
+toggle(Move, "Enable Fly", "Fly", function(value)
+    if value then startFly() else stopFly() end
+end)
+
+slider(
+    Move, "Fly Speed", "FlySpeed",
+    10, 200, 5, " studs/s"
+)
+
+Move:CreateParagraph({
+    Title = "Fly Controls",
+    Content = "WASD to move\nSpace to ascend\nCtrl to descend"
+})
+
+Move:CreateSection("Click Teleport")
+
+toggle(
+    Move,
+    "Click Teleport (Ctrl + Click)",
+    "ClickTP"
+)
+
+bind(Run.Heartbeat, function()
+    if not H.Active or not H.Fly then return end
+
+    local state = H.FlyObject
+    local camera = workspace.CurrentCamera
+
+    if not state or not state.Root.Parent or not camera then
+        return
+    end
+
+    local cf = camera.CFrame
+    local direction = Vector3.zero
+
+    if UIS:IsKeyDown(Enum.KeyCode.W) then
+        direction += cf.LookVector
+    end
+
+    if UIS:IsKeyDown(Enum.KeyCode.S) then
+        direction -= cf.LookVector
+    end
+
+    if UIS:IsKeyDown(Enum.KeyCode.A) then
+        direction -= cf.RightVector
+    end
+
+    if UIS:IsKeyDown(Enum.KeyCode.D) then
+        direction += cf.RightVector
+    end
+
+    if UIS:IsKeyDown(Enum.KeyCode.Space) then
+        direction += Vector3.yAxis
+    end
+
+    if UIS:IsKeyDown(Enum.KeyCode.LeftControl) then
+        direction -= Vector3.yAxis
+    end
+
+    state.Velocity.Velocity = direction.Magnitude > 0
+        and direction.Unit * H.FlySpeed
+        or Vector3.zero
+end)
+
+-- =========================
+-- VEHICLE
+-- =========================
+
+local lastSeat
+
+local function updateVehicle()
+    local h = humanoid()
+    local seat = h and h.SeatPart
+
+    if seat ~= lastSeat then
+        restore("Vehicle")
+        lastSeat = seat
+    end
+
+    if H.VehicleSpeed
+        and seat and seat:IsA("VehicleSeat") then
+
+        change("Vehicle", seat, "MaxSpeed", H.VehicleValue)
+    else
+        restore("Vehicle")
+    end
+end
+
+Vehicle:CreateSection("Vehicle Speed")
+
+toggle(
+    Vehicle,
+    "Enable Vehicle Speed",
+    "VehicleSpeed",
+    updateVehicle
+)
+
+slider(
+    Vehicle, "Vehicle Speed", "VehicleValue",
+    20, 200, 5, "", updateVehicle
+)
+
+-- =========================
+-- WORLD
+-- =========================
+
+local function applyWorld()
+    if H.Fullbright then
+        change(
+            "Bright", Lighting,
+            "Ambient", Color3.new(1, 1, 1)
+        )
+
+        change(
+            "Bright", Lighting,
+            "OutdoorAmbient", Color3.new(1, 1, 1)
+        )
+
+        change(
+            "Bright", Lighting,
+            "Brightness", H.Brightness
+        )
+    else
+        restore("Bright")
+    end
+
+    if H.NoShadows then
+        change("Shadows", Lighting, "GlobalShadows", false)
+    else
+        restore("Shadows")
+    end
+
+    if H.NoFog then
+        change("Fog", Lighting, "FogStart", 0)
+        change("Fog", Lighting, "FogEnd", 100000)
+
+        for _, object in ipairs(Lighting:GetChildren()) do
+            if object:IsA("Atmosphere") then
+                change("Fog", object, "Density", 0)
+                change("Fog", object, "Haze", 0)
+            end
+        end
+    else
+        restore("Fog")
+    end
+
+    if H.TimeMode == "Always Day" then
+        change("Time", Lighting, "ClockTime", 14)
+    elseif H.TimeMode == "Always Night" then
+        change("Time", Lighting, "ClockTime", 0)
+    else
+        restore("Time")
+    end
+end
+
+World:CreateSection("Lighting")
+
+toggle(World, "Fullbright", "Fullbright", applyWorld)
+toggle(World, "Remove Fog", "NoFog", applyWorld)
+toggle(World, "Remove Shadows", "NoShadows", applyWorld)
+
+slider(
+    World, "Brightness", "Brightness",
+    1, 10, 0.5, "", applyWorld
+)
+
+dropdown(
+    World, "Time Of Day", "TimeMode",
+    {"Normal", "Always Day", "Always Night"}
+)
+
+local function optimize(object)
+    if not H.Optimization then return end
+
+    if object:IsA("ParticleEmitter")
+        or object:IsA("Trail")
+        or object:IsA("Beam")
+        or object:IsA("PostEffect")
+        or object:IsA("Smoke")
+        or object:IsA("Fire")
+        or object:IsA("Sparkles") then
+
+        change("FPS", object, "Enabled", false)
+
+    elseif object:IsA("BasePart") then
+        change("FPS", object, "CastShadow", false)
+    end
+end
+
+World:CreateSection("Performance")
+
+toggle(
+    World, "FPS Optimization", "Optimization",
+    function(value)
+        if value then
+            task.spawn(function()
+                local objects = workspace:GetDescendants()
+
+                for index, object in ipairs(objects) do
+                    if not H.Active or not H.Optimization then
+                        return
+                    end
+
+                    optimize(object)
+
+                    if index % 300 == 0 then
+                        task.wait()
+                    end
+                end
+
+                for _, object in ipairs(
+                    Lighting:GetDescendants()
+                ) do
+                    optimize(object)
+                end
+            end)
+        else
+            restore("FPS")
+        end
+    end
+)
+
+bind(workspace.DescendantAdded, function(object)
+    if H.Active and H.Optimization then
+        optimize(object)
+    end
+end)
+
+-- =========================
+-- BACKGROUND UPDATES
+-- =========================
+
+local movementElapsed = 0
+local statsElapsed = 0
+
+bind(Run.Heartbeat, function(dt)
+    if not H.Active then return end
+
+    movementElapsed += dt
+    statsElapsed += dt
+
+    if movementElapsed >= 0.25 then
+        movementElapsed = 0
+
+        if H.Speed or H.Sprint or H.Jump then
+            updateMovement()
+        end
+
+        if H.VehicleSpeed then
+            updateVehicle()
+        end
+
+        if H.Fullbright or H.NoFog
+            or H.NoShadows
+            or H.TimeMode ~= "Normal"
+            or H.Saved.Time then
+
+            applyWorld()
+        end
+    end
+
+    -- Avoid continuously scanning the entire map.
+    if statsElapsed >= 3 then
+        statsElapsed = 0
+
+        for model in pairs(H.Trees) do
+            if not standing(model) then
+                removeMark(model)
+                H.Trees[model] = nil
+            end
+        end
+
+        updateHome()
+    end
+end)
+
+bind(LP.CharacterRemoving, function()
+    stopFly()
+    restore("Speed")
+    restore("Jump")
+    restore("Collision")
+    restore("Vehicle")
+    stopTask()
+end)
+
+bind(LP.CharacterAdded, function(character)
+    task.spawn(function()
+        character:WaitForChild("Humanoid", 10)
+        character:WaitForChild("HumanoidRootPart", 10)
+
+        if not H.Active then return end
+
+        updateMovement()
+
+        if H.Fly then
+            startFly()
+        end
+    end)
+end)
+
+-- =========================
+-- SETTINGS / UNLOAD
+-- =========================
+
+function H.Unload()
+    if not H.Active then return end
+
+    stopTask()
+    H.Active = false
+
+    stopFly()
+    closePreview()
+    clearSelection()
+
+    for _, connection in ipairs(H.Connections) do
+        connection:Disconnect()
+    end
+
+    table.clear(H.Connections)
+
+    for _, mark in pairs(H.TreeMarks) do
+        mark:Destroy()
+    end
+
+    table.clear(H.TreeMarks)
+
+    local groups = {}
+
+    for group in pairs(H.Saved) do
+        table.insert(groups, group)
+    end
+
+    for _, group in ipairs(groups) do
+        restore(group)
+    end
+
+    if ENV.RsLT2 == H then
+        ENV.RsLT2 = nil
+    end
+
+    pcall(function()
+        Rayfield:Destroy()
+    end)
+end
+
+Settings:CreateSection("Task Controls")
+
+button(Settings, "STOP ALL TASKS", function()
+    stopTask()
+
+    if FarmToggle then
+        FarmToggle:Set(false)
+    end
+end)
+
+Settings:CreateSection("Script Controls")
+
+button(Settings, "UNLOAD SCRIPT", H.Unload)
+
+-- INITIALIZATION
+
+task.spawn(function()
+    scanTrees()
+
+    if H.Active then
+        updateHome()
+        notify("Rs Hub | Lumber Tycoon 2 Loaded")
+    end
+end)
