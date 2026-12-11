@@ -1,0 +1,379 @@
+name: Build Rs Hub Minecraft
+on:
+  workflow_dispatch:
+  push:
+    branches: [minecraft-build]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.8"
+      - name: Write mod source
+        shell: bash
+        run: |
+          mkdir -p rs-hub
+          cd rs-hub
+          mkdir -p .
+          cat > build.gradle <<'RS_HUB_FILE_END'
+          plugins {
+              id 'fabric-loom' version '1.7.4'
+          }
+          version = '1.0.0'
+          group = 'com.rshub'
+          base { archivesName = 'rs-hub-minecraft' }
+          repositories { mavenCentral() }
+          dependencies {
+              minecraft 'com.mojang:minecraft:1.21.1'
+              mappings 'net.fabricmc:yarn:1.21.1+build.3:v2'
+              modImplementation 'net.fabricmc:fabric-loader:0.16.14'
+              modImplementation 'net.fabricmc.fabric-api:fabric-api:0.115.6+1.21.1'
+          }
+          java {
+              toolchain { languageVersion = JavaLanguageVersion.of(21) }
+          }
+          tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8'; options.release = 21 }
+          RS_HUB_FILE_END
+          mkdir -p .
+          cat > settings.gradle <<'RS_HUB_FILE_END'
+          pluginManagement {
+              repositories {
+                  maven { url = 'https://maven.fabricmc.net/' }
+                  gradlePluginPortal()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = 'rs-hub-minecraft'
+          RS_HUB_FILE_END
+          mkdir -p .
+          cat > gradle.properties <<'RS_HUB_FILE_END'
+          org.gradle.jvmargs=-Xmx2G
+          org.gradle.parallel=true
+          RS_HUB_FILE_END
+          mkdir -p src/main/java/com/rshub/client
+          cat > src/main/java/com/rshub/client/AreaDetector.java <<'RS_HUB_FILE_END'
+          package com.rshub.client;
+          
+          import java.util.*;
+          
+          /** Pure-Java heuristic, independently testable. No network calls. */
+          public final class AreaDetector {
+              private AreaDetector() {}
+              public record Point(int x, int y, int z, boolean storage) {}
+              public record Area(int minX, int minY, int minZ, int maxX, int maxY, int maxZ,
+                                 int count, int storageCount) {}
+              private record Cell(int x, int y, int z) {}
+          
+              public static List<Area> detect(Collection<Point> input) {
+                  Map<Cell, List<Point>> cells = new HashMap<>();
+                  for (Point p : new LinkedHashSet<>(input)) {
+                      Cell cell = new Cell(Math.floorDiv(p.x,16), Math.floorDiv(p.y,12), Math.floorDiv(p.z,16));
+                      cells.computeIfAbsent(cell, k -> new ArrayList<>()).add(p);
+                  }
+                  List<Area> result = new ArrayList<>();
+                  for (List<Point> points : cells.values()) {
+                      int storage = (int) points.stream().filter(Point::storage).count();
+                      if (points.size() < 3 || storage < 1) continue;
+                      int minX=Integer.MAX_VALUE,minY=Integer.MAX_VALUE,minZ=Integer.MAX_VALUE;
+                      int maxX=Integer.MIN_VALUE,maxY=Integer.MIN_VALUE,maxZ=Integer.MIN_VALUE;
+                      for (Point p : points) {
+                          minX=Math.min(minX,p.x); minY=Math.min(minY,p.y); minZ=Math.min(minZ,p.z);
+                          maxX=Math.max(maxX,p.x); maxY=Math.max(maxY,p.y); maxZ=Math.max(maxZ,p.z);
+                      }
+                      result.add(new Area(minX-2,minY-2,minZ-2,maxX+3,maxY+3,maxZ+3,points.size(),storage));
+                  }
+                  return result;
+              }
+          }
+          RS_HUB_FILE_END
+          mkdir -p src/main/java/com/rshub/client
+          cat > src/main/java/com/rshub/client/GammaMixin.java <<'RS_HUB_FILE_END'
+          package com.rshub.client;
+          
+          import net.minecraft.client.MinecraftClient;
+          import net.minecraft.client.option.SimpleOption;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.Inject;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+          
+          /** Override reads only: never persist an out-of-range gamma setting. */
+          @Mixin(SimpleOption.class)
+          public abstract class GammaMixin<T> {
+              @SuppressWarnings("unchecked")
+              @Inject(method = "getValue", at = @At("RETURN"), cancellable = true)
+              private void rshub$gamma(CallbackInfoReturnable<T> cir) {
+                  MinecraftClient mc = MinecraftClient.getInstance();
+                  if (RsHub.Module.FULLBRIGHT.on && mc != null && mc.options != null
+                          && (Object) this == mc.options.getGamma()) {
+                      cir.setReturnValue((T) Double.valueOf(16.0));
+                  }
+              }
+          }
+          RS_HUB_FILE_END
+          mkdir -p src/main/java/com/rshub/client
+          cat > src/main/java/com/rshub/client/HubScreen.java <<'RS_HUB_FILE_END'
+          package com.rshub.client;
+          
+          import net.minecraft.client.gui.DrawContext;
+          import net.minecraft.client.gui.screen.Screen;
+          import net.minecraft.text.Text;
+          import org.lwjgl.glfw.GLFW;
+          import java.awt.Color;
+          import java.util.Arrays;
+          import java.util.List;
+          
+          public final class HubScreen extends Screen {
+              private RsHub.Category selected=RsHub.Category.EXPLORATION;
+              private int x,y,w,h,side;
+              private static final int TEXT=0xFFF0F1F6, MUTED=0xFF9CA2B2;
+              HubScreen(){super(Text.literal("Rs Hub | Minecraft"));}
+              private void layout(){w=Math.min(444,width-24);h=Math.min(258,height-24);x=(width-w)/2;y=(height-h)/2;side=Math.min(112,w/3);}
+              private List<RsHub.Module> modules(){return Arrays.stream(RsHub.Module.values()).filter(m->m.category==selected).toList();}
+              private boolean over(double mx,double my,int a,int b,int c,int d){return mx>=a&&mx<c&&my>=b&&my<d;}
+              private void label(DrawContext c,String s,int px,int py,int color,int max){c.drawText(textRenderer,textRenderer.trimToWidth(s,Math.max(0,max)),px,py,color,false);}
+              private int rainbow(float offset){float hue=(System.currentTimeMillis()%4500)/4500f;return Color.HSBtoRGB((hue+offset)%1f,.83f,1f)|0xFF000000;}
+              @Override public void render(DrawContext c,int mx,int my,float dt){
+                  layout();
+                  c.fill(0,0,width,height,0x9006080C);
+                  c.fill(x,y,x+w,y+h,0xFF11131B);
+                  for(int i=0;i<w;i++){c.fill(x+i,y,x+i+1,y+1,rainbow(i/(float)w*.45f));c.fill(x+i,y+h-1,x+i+1,y+h,rainbow(.75f+i/(float)w*.45f));}
+                  for(int i=0;i<h;i++){c.fill(x,y+i,x+1,y+i+1,rainbow(.75f+i/(float)h*.25f));c.fill(x+w-1,y+i,x+w,y+i+1,rainbow(.45f+i/(float)h*.30f));}
+                  label(c,"RS HUB",x+14,y+12,TEXT,w-28);
+                  label(c,"MINECRAFT  /  V1.0",x+14,y+26,MUTED,w-28);
+                  label(c,"RIGHT SHIFT",x+w-79,y+12,MUTED,70);
+                  c.fill(x+1,y+43,x+w-1,y+44,0xFF2A2D39);
+                  c.fill(x+1,y+44,x+side,y+h-23,0xFF171923);
+                  int i=0;
+                  for(var cat:RsHub.Category.values()){
+                      int top=y+51+i++*27;
+                      boolean hover=over(mx,my,x+7,top,x+side-7,top+24);
+                      c.fill(x+7,top,x+side-7,top+24,cat==selected?0xFF343044:hover?0xFF272A36:0xFF171923);
+                      if(cat==selected)c.fill(x+7,top,x+9,top+24,rainbow(.15f));
+                      String title=switch(cat){case EXPLORATION->"Exploration";case VISUALS->"Visuals";case MOVEMENT->"Movement";case HUD->"HUD";};
+                      label(c,title,x+15,top+8,cat==selected?TEXT:MUTED,side-23);
+                  }
+                  int left=x+side+9,right=x+w-10;
+                  int rowH=42;
+                  i=0;
+                  for(var m:modules()){
+                      int top=y+53+i++*rowH;
+                      if(top+39>y+h-24)break;
+                      boolean hover=over(mx,my,left,top,right,top+36);
+                      c.fill(left,top,right,top+36,hover?0xFF2A2D39:0xFF1C1F29);
+                      label(c,m.name,left+8,top+5,TEXT,right-left-45);
+                      label(c,m.description,left+8,top+19,MUTED,right-left-45);
+                      int tx=right-35,ty=top+12;
+                      c.fill(tx,ty,tx+25,ty+12,m.on?0xFF50BFA4:0xFF414655);
+                      c.fill(tx+(m.on?14:2),ty+2,tx+(m.on?23:11),ty+10,0xFFF5F6F8);
+                  }
+                  c.fill(x+1,y+h-23,x+w-1,y+h-22,0xFF2A2D39);
+                  label(c,"All modules start OFF",x+11,y+h-16,MUTED,w/2);
+                  int dx=x+w-81;
+                  c.fill(dx,y+h-19,x+w-8,y+h-5,over(mx,my,dx,y+h-19,x+w-8,y+h-5)?0xFF4F3540:0xFF302630);
+                  label(c,"Disable all",dx+8,y+h-16,0xFFFFB4BA,64);
+              }
+              @Override public boolean mouseClicked(double mx,double my,int button){
+                  if(button!=0)return super.mouseClicked(mx,my,button);
+                  layout();int i=0;
+                  for(var cat:RsHub.Category.values()){
+                      int top=y+51+i++*27;
+                      if(over(mx,my,x+7,top,x+side-7,top+24)){selected=cat;return true;}
+                  }
+                  if(over(mx,my,x+w-81,y+h-19,x+w-8,y+h-5)){RsHub.disableAll();return true;}
+                  i=0;
+                  for(var m:modules()){
+                      int top=y+53+i++*42;if(top+39>y+h-24)break;
+                      if(over(mx,my,x+side+9,top,x+w-10,top+36)){m.on=!m.on;return true;}
+                  }
+                  return super.mouseClicked(mx,my,button);
+              }
+              @Override public boolean keyPressed(int key,int scancode,int mods){
+                  if(key==GLFW.GLFW_KEY_RIGHT_SHIFT){close();return true;}
+                  return super.keyPressed(key,scancode,mods);
+              }
+              @Override public boolean shouldPause(){return false;}
+          }
+          RS_HUB_FILE_END
+          mkdir -p src/main/java/com/rshub/client
+          cat > src/main/java/com/rshub/client/RsHub.java <<'RS_HUB_FILE_END'
+          package com.rshub.client;
+          
+          import net.fabricmc.api.ClientModInitializer;
+          import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+          import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+          import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
+          import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderContext;
+          import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
+          import net.minecraft.client.MinecraftClient;
+          import net.minecraft.client.gui.DrawContext;
+          import net.minecraft.client.option.KeyBinding;
+          import net.minecraft.client.render.RenderLayer;
+          import net.minecraft.client.render.VertexConsumer;
+          import net.minecraft.client.render.WorldRenderer;
+          import net.minecraft.client.util.InputUtil;
+          import net.minecraft.client.world.ClientWorld;
+          import net.minecraft.registry.Registries;
+          import net.minecraft.util.math.BlockPos;
+          import net.minecraft.util.math.Box;
+          import net.minecraft.util.math.ChunkPos;
+          import net.minecraft.util.math.Vec3d;
+          import net.minecraft.world.chunk.ChunkStatus;
+          import net.minecraft.world.chunk.WorldChunk;
+          import org.lwjgl.glfw.GLFW;
+          import java.util.*;
+          
+          public final class RsHub implements ClientModInitializer {
+              enum Category { EXPLORATION, VISUALS, MOVEMENT, HUD }
+              public enum Module {
+                  SUSPICIOUS(Category.EXPLORATION,"Suspicious Area","Orange boxes around possible storage clusters"),
+                  STORAGE(Category.EXPLORATION,"Storage ESP","Outline nearby loaded storage blocks"),
+                  PLAYERS(Category.VISUALS,"Player ESP","Outline loaded players"),
+                  FULLBRIGHT(Category.VISUALS,"Fullbright","Increase client-side brightness"),
+                  SPRINT(Category.MOVEMENT,"Auto Sprint","Sprint while moving forward"),
+                  COORDS(Category.HUD,"Coordinates","Show XYZ on the HUD"),
+                  FPS(Category.HUD,"FPS Counter","Show current frame rate");
+                  final Category category; final String name, description;
+                  public boolean on;
+                  Module(Category c,String n,String d) {category=c;name=n;description=d;}
+              }
+              static final int RADIUS = 4;
+              static int ticks;
+              static ClientWorld lastWorld;
+              static List<AreaDetector.Area> areas = List.of();
+              static List<BlockPos> storage = List.of();
+              static final Set<String> STORAGE = Set.of("chest","trapped_chest","barrel","shulker_box","ender_chest","hopper","dispenser","dropper");
+              static final Set<String> UTILITY = Set.of("furnace","blast_furnace","smoker","brewing_stand","enchanting_table","beacon","crafter");
+              private KeyBinding menu;
+              private boolean sprintApplied;
+          
+              @Override public void onInitializeClient() {
+                  menu=KeyBindingHelper.registerKeyBinding(new KeyBinding("key.rshub.menu",InputUtil.Type.KEYSYM,GLFW.GLFW_KEY_RIGHT_SHIFT,"category.rshub"));
+                  ClientTickEvents.END_CLIENT_TICK.register(this::tick);
+                  WorldRenderEvents.AFTER_ENTITIES.register(this::renderWorld);
+                  HudRenderCallback.EVENT.register((ctx, counter)->renderHud(ctx));
+              }
+              static void disableAll() {
+                  for (Module m: Module.values()) m.on=false;
+                  areas=List.of(); storage=List.of();
+              }
+              private void tick(MinecraftClient mc) {
+                  while(menu.wasPressed()) {
+                      if(mc.currentScreen instanceof HubScreen) mc.setScreen(null);
+                      else if(mc.currentScreen==null) mc.setScreen(new HubScreen());
+                  }
+                  if(mc.world!=lastWorld) {
+                      lastWorld=mc.world; areas=List.of(); storage=List.of(); ticks=0; sprintApplied=false;
+                  }
+                  if(mc.world==null || mc.player==null) return;
+                  if(Module.SPRINT.on && mc.currentScreen==null && mc.options.forwardKey.isPressed()
+                          && !mc.player.isSneaking() && !mc.player.isUsingItem()
+                          && !mc.player.horizontalCollision && mc.player.getHungerManager().getFoodLevel()>6) {
+                      if(!mc.player.isSprinting()) {mc.player.setSprinting(true); sprintApplied=true;}
+                  } else if(sprintApplied) {
+                      if(!mc.options.sprintKey.isPressed()) mc.player.setSprinting(false);
+                      sprintApplied=false;
+                  }
+                  if(!Module.SUSPICIOUS.on) areas=List.of();
+                  if(!Module.STORAGE.on) storage=List.of();
+                  if((Module.SUSPICIOUS.on || Module.STORAGE.on) && ticks++ % 20==0) scan(mc);
+              }
+              private void scan(MinecraftClient mc) {
+                  List<AreaDetector.Point> points=new ArrayList<>();
+                  List<BlockPos> foundStorage=new ArrayList<>();
+                  ChunkPos center=mc.player.getChunkPos();
+                  for(int x=center.x-RADIUS;x<=center.x+RADIUS;x++) {
+                      for(int z=center.z-RADIUS;z<=center.z+RADIUS;z++) {
+                          WorldChunk chunk=mc.world.getChunkManager().getChunk(x,z,ChunkStatus.FULL,false);
+                          if(chunk==null) continue;
+                          for(var entry:chunk.getBlockEntities().entrySet()) {
+                              String name=Registries.BLOCK_ENTITY_TYPE.getId(entry.getValue().getType()).getPath();
+                              boolean isStorage=STORAGE.contains(name);
+                              if(!isStorage && !UTILITY.contains(name)) continue;
+                              BlockPos p=entry.getKey();
+                              if(isStorage) foundStorage.add(p.toImmutable());
+                              points.add(new AreaDetector.Point(p.getX(),p.getY(),p.getZ(),isStorage));
+                          }
+                      }
+                  }
+                  Vec3d here=mc.player.getPos();
+                  storage=Module.STORAGE.on ? foundStorage.stream().sorted(Comparator.comparingDouble(p->Vec3d.ofCenter(p).squaredDistanceTo(here))).limit(160).toList():List.of();
+                  areas=Module.SUSPICIOUS.on ? AreaDetector.detect(points).stream().sorted(Comparator.comparingDouble(a->center(a).squaredDistanceTo(here))).limit(24).toList():List.of();
+              }
+              static Vec3d center(AreaDetector.Area a) {
+                  return new Vec3d((a.minX()+a.maxX())/2.0,(a.minY()+a.maxY())/2.0,(a.minZ()+a.maxZ())/2.0);
+              }
+              private void renderWorld(WorldRenderContext context) {
+                  var mc=MinecraftClient.getInstance();
+                  if(mc.world==null || mc.player==null || context.matrixStack()==null || context.consumers()==null) return;
+                  if(!Module.SUSPICIOUS.on && !Module.STORAGE.on && !Module.PLAYERS.on) return;
+                  var matrices=context.matrixStack();
+                  Vec3d cam=context.camera().getPos();
+                  VertexConsumer lines=context.consumers().getBuffer(RenderLayer.getLines());
+                  matrices.push();
+                  matrices.translate(-cam.x,-cam.y,-cam.z);
+                  try {
+                      if(Module.SUSPICIOUS.on) for(var a:areas) WorldRenderer.drawBox(matrices,lines,new Box(a.minX(),a.minY(),a.minZ(),a.maxX(),a.maxY(),a.maxZ()),1f,.55f,.10f,1f);
+                      if(Module.STORAGE.on) for(var p:storage) WorldRenderer.drawBox(matrices,lines,new Box(p).expand(.025),.18f,.83f,1f,1f);
+                      if(Module.PLAYERS.on) for(var p:mc.world.getPlayers()) if(p!=mc.player && p.isAlive()) WorldRenderer.drawBox(matrices,lines,p.getBoundingBox().expand(.025),1f,.25f,.35f,1f);
+                  } finally {matrices.pop();}
+              }
+              private void renderHud(DrawContext ctx) {
+                  MinecraftClient mc=MinecraftClient.getInstance();
+                  if(mc.player==null || mc.world==null || mc.options.hudHidden) return;
+                  int y=8;
+                  if(Module.COORDS.on) {ctx.drawTextWithShadow(mc.textRenderer,String.format(Locale.ROOT,"XYZ  %d / %d / %d",mc.player.getBlockX(),mc.player.getBlockY(),mc.player.getBlockZ()),8,y,0xFFF2F3F5);y+=13;}
+                  if(Module.FPS.on) {ctx.drawTextWithShadow(mc.textRenderer,"FPS  "+mc.getCurrentFps(),8,y,0xFF9BE6C5);y+=13;}
+                  if(Module.SUSPICIOUS.on) {
+                      ctx.drawTextWithShadow(mc.textRenderer,"Possible areas: "+areas.size(),8,y,0xFFFFA54A); y+=13;
+                      if(!areas.isEmpty()) {
+                          Vec3d p=center(areas.getFirst());
+                          ctx.drawTextWithShadow(mc.textRenderer,String.format(Locale.ROOT,"Nearest: %.0f, %.0f, %.0f | %.0fm",p.x,p.y,p.z,p.distanceTo(mc.player.getPos())),8,y,0xFFFFC888);
+                      }
+                  }
+              }
+          }
+          RS_HUB_FILE_END
+          mkdir -p src/main/resources/assets/rshub/lang
+          cat > src/main/resources/assets/rshub/lang/en_us.json <<'RS_HUB_FILE_END'
+          {"key.rshub.menu":"Open Rs Hub","category.rshub":"Rs Hub"}
+          RS_HUB_FILE_END
+          mkdir -p src/main/resources
+          cat > src/main/resources/fabric.mod.json <<'RS_HUB_FILE_END'
+          {
+            "schemaVersion": 1,
+            "id": "rshub",
+            "version": "1.0.0",
+            "name": "Rs Hub",
+            "description": "Client-side exploration and sandbox testing tools",
+            "environment": "client",
+            "entrypoints": {"client": ["com.rshub.client.RsHub"]},
+            "mixins": ["rshub.mixins.json"],
+            "depends": {"fabricloader": ">=0.16.14", "minecraft": "1.21.1", "java": ">=21", "fabric-api": "*"}
+          }
+          RS_HUB_FILE_END
+          mkdir -p src/main/resources
+          cat > src/main/resources/rshub.mixins.json <<'RS_HUB_FILE_END'
+          {
+            "required": true,
+            "package": "com.rshub.client",
+            "compatibilityLevel": "JAVA_21",
+            "client": ["GammaMixin"],
+            "injectors": {"defaultRequire": 1}
+          }
+          RS_HUB_FILE_END
+      - name: Compile Fabric mod
+        working-directory: rs-hub
+        run: gradle build --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Rs-Hub-Minecraft-1.21.1
+          path: rs-hub/build/libs/rs-hub-minecraft-1.0.0.jar
+          if-no-files-found: error
