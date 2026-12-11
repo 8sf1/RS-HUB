@@ -26,7 +26,7 @@ jobs:
           plugins {
               id 'fabric-loom' version '1.7.4'
           }
-          version = '1.0.0'
+          version = '1.0.1'
           group = 'com.rshub'
           base { archivesName = 'rs-hub-minecraft' }
           repositories { mavenCentral() }
@@ -148,7 +148,7 @@ jobs:
                   for(int i=0;i<h;i++){c.fill(x,y+i,x+1,y+i+1,rainbow(.75f+i/(float)h*.25f));c.fill(x+w-1,y+i,x+w,y+i+1,rainbow(.45f+i/(float)h*.30f));}
                   label(c,"RS HUB",x+14,y+12,TEXT,w-28);
                   label(c,"MINECRAFT  /  V1.0",x+14,y+26,MUTED,w-28);
-                  label(c,"RIGHT SHIFT",x+w-79,y+12,MUTED,70);
+                  label(c,";",x+w-79,y+12,MUTED,70);
                   c.fill(x+1,y+43,x+w-1,y+44,0xFF2A2D39);
                   c.fill(x+1,y+44,x+side,y+h-23,0xFF171923);
                   int i=0;
@@ -196,7 +196,7 @@ jobs:
                   return super.mouseClicked(mx,my,button);
               }
               @Override public boolean keyPressed(int key,int scancode,int mods){
-                  if(key==GLFW.GLFW_KEY_RIGHT_SHIFT){close();return true;}
+                  if(key==GLFW.GLFW_KEY_SEMICOLON){close();return true;}
                   return super.keyPressed(key,scancode,mods);
               }
               @Override public boolean shouldPause(){return false;}
@@ -255,7 +255,7 @@ jobs:
               private boolean sprintApplied;
           
               @Override public void onInitializeClient() {
-                  menu=KeyBindingHelper.registerKeyBinding(new KeyBinding("key.rshub.menu",InputUtil.Type.KEYSYM,GLFW.GLFW_KEY_RIGHT_SHIFT,"category.rshub"));
+                  menu=KeyBindingHelper.registerKeyBinding(new KeyBinding("key.rshub.menu.semicolon",InputUtil.Type.KEYSYM,GLFW.GLFW_KEY_SEMICOLON,"category.rshub"));
                   ClientTickEvents.END_CLIENT_TICK.register(this::tick);
                   WorldRenderEvents.AFTER_ENTITIES.register(this::renderWorld);
                   HudRenderCallback.EVENT.register((ctx, counter)->renderHud(ctx));
@@ -343,14 +343,14 @@ jobs:
           RS_HUB_FILE_END
           mkdir -p src/main/resources/assets/rshub/lang
           cat > src/main/resources/assets/rshub/lang/en_us.json <<'RS_HUB_FILE_END'
-          {"key.rshub.menu":"Open Rs Hub","category.rshub":"Rs Hub"}
+          {"key.rshub.menu.semicolon":"Open Rs Hub","category.rshub":"Rs Hub"}
           RS_HUB_FILE_END
           mkdir -p src/main/resources
           cat > src/main/resources/fabric.mod.json <<'RS_HUB_FILE_END'
           {
             "schemaVersion": 1,
             "id": "rshub",
-            "version": "1.0.0",
+            "version": "1.0.1",
             "name": "Rs Hub",
             "description": "Client-side exploration and sandbox testing tools",
             "environment": "client",
@@ -374,6 +374,6 @@ jobs:
         run: gradle build --no-daemon
       - uses: actions/upload-artifact@v4
         with:
-          name: Rs-Hub-Minecraft-1.21.1
-          path: rs-hub/build/libs/rs-hub-minecraft-1.0.0.jar
+          name: Rs-Hub-Minecraft-1.21.1-v1.0.1
+          path: rs-hub/build/libs/rs-hub-minecraft-1.0.1.jar
           if-no-files-found: error
